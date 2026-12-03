@@ -53,6 +53,7 @@ export default function ResultSidebar({
           cutoffPercent={result.topPercent}
           cutoffFrame={result.framesSelected}
           mode={mode}
+          qualityCurve={result.qualityCurve}
         />
       </div>
 

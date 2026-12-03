@@ -3,17 +3,42 @@ import ProcessingHeader from "./components/processing-header";
 import PipelineSteps from "./components/pipeline-steps";
 import FrameGrid from "./components/frame-grid";
 import QualityChart from "./components/quality-chart";
+import type { StackProgress } from "../../types/stacker";
 
 type ProcessingPhaseProps = {
   fileName: string;
   onCancel: () => void;
-  fetchDone: boolean;
+  progress: StackProgress;
 };
+
+function headerLabel(progress: StackProgress): string {
+  switch (progress.stage) {
+    case "uploading":
+      return "Uploading";
+    case "queued":
+      return progress.waitingInLine ? "Waiting in line" : "Starting";
+    case "processing":
+      return "Processing";
+  }
+}
+
+function statusText(progress: StackProgress): string {
+  switch (progress.stage) {
+    case "uploading":
+      return `Uploading video… ${Math.round(progress.uploadedFraction * 100)}%`;
+    case "queued":
+      return progress.waitingInLine
+        ? "Waiting in line — other videos are being stacked. Yours starts shortly."
+        : "Starting…";
+    case "processing":
+      return "Extracting, scoring, and stacking frames…";
+  }
+}
 
 export default function ProcessingPhase({
   fileName,
   onCancel,
-  fetchDone,
+  progress,
 }: ProcessingPhaseProps) {
   const [elapsedMs, setElapsedMs] = useState(0);
 
@@ -25,13 +50,17 @@ export default function ProcessingPhase({
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
-      <ProcessingHeader fileName={fileName} onCancel={onCancel} />
+      <ProcessingHeader
+        fileName={fileName}
+        label={headerLabel(progress)}
+        onCancel={onCancel}
+      />
 
       <div className="flex flex-1 overflow-hidden">
         <div className="flex flex-1 flex-col items-center justify-center gap-5">
           <FrameGrid />
           <span className="font-mono text-[11px] text-muted-foreground">
-            Extracting, scoring, and stacking frames…
+            {statusText(progress)}
           </span>
         </div>
 
@@ -43,9 +72,13 @@ export default function ProcessingPhase({
             </div>
           </div>
 
-          <PipelineSteps fetchDone={fetchDone} />
+          <PipelineSteps progress={progress} />
           <div className="border-t border-border" />
-          <QualityChart />
+          <QualityChart
+            selection={
+              progress.stage === "processing" ? progress.selection : null
+            }
+          />
           <div className="border-t border-border" />
 
           <div className="px-6 py-5">

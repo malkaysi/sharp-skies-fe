@@ -1,10 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import {
-  DEFAULT_STACK_SETTINGS,
-  STACK_MIN_SIMULATED_DURATION_MS,
-} from "@/utils/constants";
-import type { StackerPhase, StackResult } from "./types/stacker";
+import { DEFAULT_STACK_SETTINGS } from "@/utils/constants";
+import type { StackerPhase, StackProgress, StackResult } from "./types/stacker";
 import ProcessingPhase from "./features/processing-phase/processing-phase";
 import ResultPhase from "./features/result-phase/result-phase";
 import { stackVideo } from "./services/stackVideo";
@@ -25,7 +22,10 @@ export default function Stacker({
   const [result, setResult] = useState<StackResult | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [fetchDone, setFetchDone] = useState(false);
+  const [progress, setProgress] = useState<StackProgress>({
+    stage: "uploading",
+    uploadedFraction: 0,
+  });
   const [isRemovingGlow, setIsRemovingGlow] = useState(false);
   const [glowError, setGlowError] = useState<string | null>(null);
   const [glowRemovedBlob, setGlowRemovedBlob] = useState<Blob | null>(null);
@@ -35,24 +35,18 @@ export default function Stacker({
     let ignore = false;
     const controller = new AbortController();
 
-    const minDuration = new Promise<void>((resolve) =>
-      setTimeout(resolve, STACK_MIN_SIMULATED_DURATION_MS),
-    );
-    const fetchPromise = stackVideo(
-      selectedVideo,
-      DEFAULT_STACK_SETTINGS,
-      controller.signal,
-    );
-
-    fetchPromise
-      .then(() => {
-        if (!ignore) setFetchDone(true);
-      })
-      .catch(() => {});
-
     async function run() {
       try {
-        const [stackResult] = await Promise.all([fetchPromise, minDuration]);
+        const stackResult = await stackVideo(
+          selectedVideo,
+          DEFAULT_STACK_SETTINGS,
+          {
+            signal: controller.signal,
+            onProgress: (p) => {
+              if (!ignore) setProgress(p);
+            },
+          },
+        );
         if (ignore) return;
         setResult(stackResult);
         setImageUrl(URL.createObjectURL(stackResult.imageBlob));
@@ -160,7 +154,7 @@ export default function Stacker({
     <ProcessingPhase
       fileName={selectedVideo.name}
       onCancel={onClear}
-      fetchDone={fetchDone}
+      progress={progress}
     />
   );
 }

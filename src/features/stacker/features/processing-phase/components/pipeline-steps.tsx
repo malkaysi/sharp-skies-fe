@@ -1,5 +1,5 @@
 import { Activity, Check, Film, Layers, ListFilter, Move } from "lucide-react";
-import { useEffect, useState } from "react";
+import type { JobPhase, StackProgress } from "../../../types/stacker";
 
 const STEPS = [
   { label: "Extract Frames", detail: "Reading frames from video", icon: Film },
@@ -13,37 +13,35 @@ const STEPS = [
   { label: "Stack", detail: "Quality-weighted mean", icon: Layers },
 ];
 
-const STEP_START_DELAY_MS = 700;
-const STEP_INTERVAL_MS = 1100;
+const DONE_COUNT_BY_PHASE: Record<JobPhase, number> = {
+  downloading: 0,
+  scoring: 1,
+  aligning_stacking: 3,
+  encoding: 4,
+  uploading: 4,
+};
 
 type StepState = "done" | "active" | "pending";
 
 type PipelineStepsProps = {
-  fetchDone: boolean;
+  progress: StackProgress;
 };
 
-export default function PipelineSteps({ fetchDone }: PipelineStepsProps) {
-  const [timerDoneCount, setTimerDoneCount] = useState(0);
-
-  useEffect(() => {
-    const timers = STEPS.slice(0, -1).map((_, i) =>
-      setTimeout(
-        () => setTimerDoneCount(i + 1),
-        STEP_START_DELAY_MS + i * STEP_INTERVAL_MS,
-      ),
-    );
-    return () => timers.forEach(clearTimeout);
-  }, []);
-
-  // Derived, not synced: once the real request resolves, every step is
-  // done — no need for an effect to mirror `fetchDone` into state.
-  const doneCount = fetchDone ? STEPS.length : timerDoneCount;
+export default function PipelineSteps({ progress }: PipelineStepsProps) {
+  const running = progress.stage === "processing";
+  const doneCount = running
+    ? DONE_COUNT_BY_PHASE[progress.phase ?? "downloading"]
+    : 0;
 
   return (
     <div className="flex flex-col gap-3 px-6 py-5">
       {STEPS.map((step, i) => {
         const state: StepState =
-          i < doneCount ? "done" : i === doneCount ? "active" : "pending";
+          i < doneCount
+            ? "done"
+            : running && i === doneCount
+              ? "active"
+              : "pending";
         const Icon = step.icon;
         return (
           <div key={step.label} className="flex items-center gap-3">
