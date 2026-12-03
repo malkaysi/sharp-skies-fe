@@ -134,4 +134,3 @@ export const DEFAULT_STACK_SETTINGS: StackSettings = {
   mode: "auto",
   topPercent: 50,
 };
-export const STACK_MIN_SIMULATED_DURATION_MS = 3000;

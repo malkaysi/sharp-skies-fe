@@ -6,9 +6,11 @@ type ResultQualityChartProps = {
   cutoffPercent: number;
   cutoffFrame: number;
   mode: FrameSelectionMode;
+  qualityCurve: number[];
 };
 
 const BAR_COUNT = 48;
+const MIN_BAR_HEIGHT = 0.04;
 
 function hashString(str: string): number {
   let hash = 0;
@@ -40,10 +42,17 @@ export default function ResultQualityChart({
   cutoffPercent,
   cutoffFrame,
   mode,
+  qualityCurve,
 }: ResultQualityChartProps) {
   const id = useId();
-  const bars = useMemo(() => generateBars(mulberry32(hashString(id))), [id]);
-  const cutoffIndex = Math.round((BAR_COUNT * cutoffPercent) / 100);
+  const bars = useMemo(
+    () =>
+      qualityCurve.length > 0
+        ? qualityCurve.map((v) => Math.max(MIN_BAR_HEIGHT, v))
+        : generateBars(mulberry32(hashString(id))),
+    [id, qualityCurve],
+  );
+  const cutoffIndex = Math.round((bars.length * cutoffPercent) / 100);
 
   return (
     <div>
@@ -75,7 +84,7 @@ export default function ResultQualityChart({
         ))}
         <div
           className="absolute inset-y-0 w-px bg-amber-400/60"
-          style={{ left: `${(cutoffIndex / BAR_COUNT) * 100}%` }}
+          style={{ left: `${(cutoffIndex / bars.length) * 100}%` }}
         />
       </div>
       <div className="mt-1 mb-3 flex justify-between">

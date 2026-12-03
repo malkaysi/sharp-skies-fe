@@ -1,11 +1,13 @@
 import { useId, useMemo } from "react";
+import type { FrameSelection } from "../../../types/stacker";
 
 type QualityChartProps = {
-  cutoffPercent?: number;
+  selection: FrameSelection | null;
 };
 
-const BAR_COUNT = 48;
-const FLAT_HEIGHT = 0.55;
+const PLACEHOLDER_BARS = 48;
+const PLACEHOLDER_HEIGHT = 0.55;
+const MIN_BAR_HEIGHT = 0.04;
 
 function hashString(str: string): number {
   let hash = 0;
@@ -24,34 +26,27 @@ function mulberry32(seed: number) {
   };
 }
 
-function generateBars(random: () => number, isResult: boolean): number[] {
-  if (!isResult) {
-    return Array.from({ length: BAR_COUNT }, () => FLAT_HEIGHT);
-  }
-  return Array.from({ length: BAR_COUNT }, (_, i) => {
-    const t = i / BAR_COUNT;
-    const base = Math.pow(1 - t, 1.3) * 0.82 + 0.1;
-    const noise = (random() - 0.5) * 0.06;
-    return Math.max(0.06, Math.min(1, base + noise));
-  });
-}
-
-export default function QualityChart({ cutoffPercent }: QualityChartProps) {
+export default function QualityChart({ selection }: QualityChartProps) {
   const id = useId();
-  const isResult = cutoffPercent !== undefined;
+  const curve = selection?.qualityCurve ?? [];
+  const isSelected = selection !== null && curve.length > 0;
 
-  const { bars, shimmerTiming } = useMemo(() => {
+  const shimmerTiming = useMemo(() => {
     const random = mulberry32(hashString(id));
-    const bars = generateBars(random, isResult);
-    const shimmerTiming = bars.map(() => ({
+    return Array.from({ length: PLACEHOLDER_BARS }, () => ({
       duration: 0.9 + random() * 0.9,
       delay: random() * 1.2,
     }));
-    return { bars, shimmerTiming };
-  }, [id, isResult]);
+  }, [id]);
 
-  const cutoffIndex = isResult
-    ? Math.round((BAR_COUNT * cutoffPercent!) / 100)
+  const bars = isSelected
+    ? curve.map((v) => Math.max(MIN_BAR_HEIGHT, v))
+    : Array.from({ length: PLACEHOLDER_BARS }, () => PLACEHOLDER_HEIGHT);
+
+  const cutoffIndex = isSelected
+    ? Math.round(
+        (bars.length * selection.framesSelected) / selection.framesTotal,
+      )
     : null;
 
   return (
@@ -67,27 +62,35 @@ export default function QualityChart({ cutoffPercent }: QualityChartProps) {
       </span>
       <div className="relative mt-3 flex h-15 items-end gap-px">
         {bars.map((v, i) => (
-          <div key={i} className="flex-1" style={{ height: `${v * 100}%` }}>
+          <div
+            key={i}
+            className="flex-1 transition-[height] duration-500"
+            style={{ height: `${v * 100}%` }}
+          >
             <div
               className={`h-full w-full origin-bottom rounded-t-sm ${
                 cutoffIndex !== null && i >= cutoffIndex
                   ? "bg-muted"
                   : "bg-primary"
               }`}
-              style={{
-                animationName: "quality-shimmer",
-                animationDuration: `${shimmerTiming[i].duration}s`,
-                animationDelay: `${shimmerTiming[i].delay}s`,
-                animationTimingFunction: "ease-in-out",
-                animationIterationCount: "infinite",
-              }}
+              style={
+                isSelected
+                  ? undefined
+                  : {
+                      animationName: "quality-shimmer",
+                      animationDuration: `${shimmerTiming[i].duration}s`,
+                      animationDelay: `${shimmerTiming[i].delay}s`,
+                      animationTimingFunction: "ease-in-out",
+                      animationIterationCount: "infinite",
+                    }
+              }
             />
           </div>
         ))}
         {cutoffIndex !== null && (
           <div
             className="absolute inset-y-0 w-px bg-amber-400/60"
-            style={{ left: `${(cutoffIndex / BAR_COUNT) * 100}%` }}
+            style={{ left: `${(cutoffIndex / bars.length) * 100}%` }}
           />
         )}
       </div>
@@ -100,8 +103,9 @@ export default function QualityChart({ cutoffPercent }: QualityChartProps) {
         </span>
       </div>
       <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground/70">
-        Per-frame scores are being analyzed to determine the best frames for
-        stacking.
+        {selection
+          ? `${selection.framesSelected} of ${selection.framesTotal} frames selected for stacking.`
+          : "Per-frame scores are being analyzed to determine the best frames for stacking."}
       </p>
     </div>
   );
