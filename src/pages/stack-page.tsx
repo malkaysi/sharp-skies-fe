@@ -1,19 +1,20 @@
 import Stacker from "@/features/stacker/stacker";
+import type { StackSource } from "@/features/stacker/types/stacker";
 
 type StackPageProps = {
-  selectedVideo: File;
+  source: StackSource;
   onClear: () => void;
   onProceedToEnhance: (file: File) => void;
 };
 
 export default function StackPage({
-  selectedVideo,
+  source,
   onClear,
   onProceedToEnhance,
 }: StackPageProps) {
   return (
     <Stacker
-      selectedVideo={selectedVideo}
+      source={source}
       onClear={onClear}
       onProceedToEnhance={onProceedToEnhance}
     />

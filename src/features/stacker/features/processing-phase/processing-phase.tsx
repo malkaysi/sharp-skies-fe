@@ -7,12 +7,16 @@ import type { StackProgress } from "../../types/stacker";
 
 type ProcessingPhaseProps = {
   fileName: string;
-  onCancel: () => void;
+  /** When the job was created; null until it has been. */
+  startedAt: number | null;
+  onLeave: () => void;
   progress: StackProgress;
 };
 
 function headerLabel(progress: StackProgress): string {
   switch (progress.stage) {
+    case "loading":
+      return "Loading";
     case "uploading":
       return "Uploading";
     case "queued":
@@ -24,12 +28,12 @@ function headerLabel(progress: StackProgress): string {
 
 function statusText(progress: StackProgress): string {
   switch (progress.stage) {
+    case "loading":
+      return "Loading your stack…";
     case "uploading":
       return `Uploading video… ${Math.round(progress.uploadedFraction * 100)}%`;
     case "queued":
-      return progress.waitingInLine
-        ? "Waiting in line — other videos are being stacked. Yours starts shortly."
-        : "Starting…";
+      return progress.waitingInLine ? "Waiting in queue..." : "Starting…";
     case "processing":
       return "Extracting, scoring, and stacking frames…";
   }
@@ -37,23 +41,28 @@ function statusText(progress: StackProgress): string {
 
 export default function ProcessingPhase({
   fileName,
-  onCancel,
+  startedAt,
+  onLeave,
   progress,
 }: ProcessingPhaseProps) {
   const [elapsedMs, setElapsedMs] = useState(0);
 
   useEffect(() => {
-    const start = Date.now();
-    const interval = setInterval(() => setElapsedMs(Date.now() - start), 100);
+    if (startedAt === null) return;
+    const interval = setInterval(
+      () => setElapsedMs(Math.max(0, Date.now() - startedAt)),
+      100,
+    );
     return () => clearInterval(interval);
-  }, []);
+  }, [startedAt]);
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
       <ProcessingHeader
         fileName={fileName}
         label={headerLabel(progress)}
-        onCancel={onCancel}
+        leaveLabel={progress.stage === "uploading" ? "Cancel" : "Back"}
+        onLeave={onLeave}
       />
 
       <div className="flex flex-1 overflow-hidden">
@@ -62,6 +71,11 @@ export default function ProcessingPhase({
           <span className="font-mono text-[11px] text-muted-foreground">
             {statusText(progress)}
           </span>
+          {progress.stage === "uploading" && (
+            <span className="-mt-3 text-xs text-muted-foreground">
+              Keep this page open until the upload finishes.
+            </span>
+          )}
         </div>
 
         <div className="flex w-92.5 shrink-0 flex-col overflow-y-auto border-l border-border bg-card">
@@ -86,7 +100,9 @@ export default function ProcessingPhase({
               Elapsed
             </div>
             <div className="font-mono text-xl font-bold">
-              {(elapsedMs / 1000).toFixed(1)}s
+              {progress.stage === "loading"
+                ? "—"
+                : `${(elapsedMs / 1000).toFixed(1)}s`}
             </div>
           </div>
         </div>

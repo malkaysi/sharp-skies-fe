@@ -8,7 +8,11 @@ export type StackSettings = {
 };
 
 export type JobPhase =
-  "downloading" | "scoring" | "aligning_stacking" | "encoding" | "uploading";
+  | "downloading"
+  | "scoring"
+  | "aligning_stacking"
+  | "encoding"
+  | "uploading";
 
 export type FrameSelection = {
   framesTotal: number;
@@ -16,7 +20,12 @@ export type FrameSelection = {
   qualityCurve: number[];
 };
 
+export type StackSource =
+  | { kind: "video"; file: File }
+  | { kind: "job"; jobId: string };
+
 export type StackProgress =
+  | { stage: "loading" }
   | { stage: "uploading"; uploadedFraction: number }
   | { stage: "queued"; waitingInLine: boolean }
   | {
@@ -25,13 +34,6 @@ export type StackProgress =
       selection: FrameSelection | null;
     };
 
-export type StackClientTimings = {
-  uploadMs: number;
-  startToDoneMs: number;
-  resultDownloadMs: number;
-  totalMs: number;
-};
-
 export type StackResult = {
   imageBlob: Blob;
   framesTotal: number;
@@ -39,5 +41,4 @@ export type StackResult = {
   topPercent: number;
   elapsedMs: number;
   qualityCurve: number[];
-  clientTimings: StackClientTimings;
 };

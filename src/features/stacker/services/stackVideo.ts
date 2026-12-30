@@ -33,7 +33,7 @@ type SelectionFields = {
   quality_curve?: number[];
 };
 
-type JobResponse =
+type JobResponse = { filename?: string; created_at?: string } & (
   | { status: "pending_upload" | "queued" }
   // The selection arrives with the aligning_stacking phase.
   | ({
@@ -46,14 +46,33 @@ type JobResponse =
       elapsed_ms: number;
       result_url: string;
     } & SelectionFields)
-  | { status: "failed"; error?: string };
+  | { status: "failed"; error?: string }
+);
 
 type DoneJob = Extract<JobResponse, { status: "done" }>;
 
-type StackVideoOptions = {
+// "expired": the server no longer has the job (deleted after 7 days).
+export type StackStatus = JobResponse["status"] | "expired";
+
+export type JobInfo = {
+  jobId: string;
+  fileName: string;
+  createdAt: number;
+};
+
+type StackOptions = {
   signal?: AbortSignal;
   onProgress?: (progress: StackProgress) => void;
+  /** Called once the job exists, before its video is uploaded. */
+  onJob?: (job: JobInfo) => void;
 };
+
+/** The server no longer has this job. */
+export class StackExpiredError extends Error {
+  constructor() {
+    super("This stack has expired. Stacks are kept for 7 days.");
+  }
+}
 
 /**
  * Stack a video with the job API:
@@ -65,8 +84,9 @@ type StackVideoOptions = {
 export async function stackVideo(
   file: File,
   settings: StackSettings,
-  { signal, onProgress }: StackVideoOptions = {},
+  options: StackOptions = {},
 ): Promise<StackResult> {
+  const { signal, onProgress, onJob } = options;
   const t0 = performance.now();
   onProgress?.({ stage: "uploading", uploadedFraction: 0 });
 
@@ -85,6 +105,7 @@ export async function stackVideo(
     const maxMb = Math.floor(job.max_upload_bytes / (1024 * 1024));
     throw new Error(`This video is too large. The limit is ${maxMb} MB.`);
   }
+  onJob?.({ jobId: job.job_id, fileName: file.name, createdAt: Date.now() });
 
   const tUpload = performance.now();
   await uploadToS3(file, job.upload, signal, (fraction) =>
@@ -102,24 +123,93 @@ export async function stackVideo(
   const startToDoneMs = performance.now() - tStart;
 
   const tDownload = performance.now();
-  const { data: imageBlob } = await axios
-    .get<Blob>(done.result_url, { responseType: "blob", signal })
-    .catch(rethrow("Couldn't download the stacked image"));
+  const result = await downloadResult(done, signal);
   const resultDownloadMs = performance.now() - tDownload;
 
-  const clientTimings = {
-    uploadMs: Math.round(uploadMs),
-    startToDoneMs: Math.round(startToDoneMs),
-    resultDownloadMs: Math.round(resultDownloadMs),
-    totalMs: Math.round(performance.now() - t0),
-  };
   console.info("stack timings", {
     jobId: job.job_id,
     fileBytes: file.size,
     workerElapsedMs: done.elapsed_ms,
-    ...clientTimings,
+    uploadMs: Math.round(uploadMs),
+    startToDoneMs: Math.round(startToDoneMs),
+    resultDownloadMs: Math.round(resultDownloadMs),
+    totalMs: Math.round(performance.now() - t0),
+  });
+  return result;
+}
+
+/** Pick up a job from earlier, whatever state it's in, using only its id. */
+export async function resumeStack(
+  jobId: string,
+  { signal, onProgress, onJob }: StackOptions = {},
+): Promise<StackResult> {
+  onProgress?.({ stage: "loading" });
+  const job = await fetchJob(jobId, signal).catch(
+    rethrow("Couldn't load this stack"),
+  );
+  onJob?.({
+    jobId,
+    fileName: job.filename ?? "video",
+    createdAt: job.created_at ? Date.parse(job.created_at) : Date.now(),
   });
 
+  if (job.status === "done") return downloadResult(job, signal);
+  if (job.status === "pending_upload") {
+    // The page may have closed after the upload finished but before the job
+    // was started. If the video isn't there, the API answers 409.
+    await api.post(`/jobs/${jobId}/start`, null, { signal }).catch((err) => {
+      if (axios.isAxiosError(err) && err.response?.status === 409) {
+        throw new Error(
+          "This video didn't finish uploading. Go back and choose it again.",
+        );
+      }
+      return rethrow("Couldn't start stacking")(err);
+    });
+  }
+  return downloadResult(
+    await pollUntilDone(jobId, signal, onProgress),
+    signal,
+  );
+}
+
+export async function getStackStatus(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<StackStatus> {
+  try {
+    return (await fetchJob(jobId, signal)).status;
+  } catch (err) {
+    if (err instanceof StackExpiredError) return "expired";
+    throw err;
+  }
+}
+
+async function fetchJob(
+  jobId: string,
+  signal: AbortSignal | undefined,
+): Promise<JobResponse> {
+  try {
+    // Encoded because the id can come from the page URL.
+    const { data } = await api.get<JobResponse>(
+      `/jobs/${encodeURIComponent(jobId)}`,
+      { signal },
+    );
+    return data;
+  } catch (err) {
+    if (axios.isAxiosError(err) && err.response?.status === 404) {
+      throw new StackExpiredError();
+    }
+    throw err;
+  }
+}
+
+async function downloadResult(
+  done: DoneJob,
+  signal: AbortSignal | undefined,
+): Promise<StackResult> {
+  const { data: imageBlob } = await axios
+    .get<Blob>(done.result_url, { responseType: "blob", signal })
+    .catch(rethrow("Couldn't download the stacked image"));
   return {
     imageBlob,
     framesTotal: done.frames_total,
@@ -127,7 +217,6 @@ export async function stackVideo(
     topPercent: done.top_percent,
     elapsedMs: done.elapsed_ms,
     qualityCurve: done.quality_curve ?? [],
-    clientTimings,
   };
 }
 
@@ -158,7 +247,7 @@ async function uploadToS3(
 async function pollUntilDone(
   jobId: string,
   signal: AbortSignal | undefined,
-  onProgress: StackVideoOptions["onProgress"],
+  onProgress: StackOptions["onProgress"],
 ): Promise<DoneJob> {
   const queuedAt = Date.now();
   const deadline = queuedAt + MAX_WAIT_MS;
@@ -169,12 +258,10 @@ async function pollUntilDone(
 
     let job: JobResponse;
     try {
-      ({ data: job } = await api.get<JobResponse>(`/jobs/${jobId}`, {
-        signal,
-      }));
+      job = await fetchJob(jobId, signal);
       consecutiveErrors = 0;
     } catch (err) {
-      if (axios.isCancel(err)) throw err;
+      if (axios.isCancel(err) || err instanceof StackExpiredError) throw err;
       // A 4xx won't fix itself; keep polling through network or 5xx errors.
       const status = axios.isAxiosError(err) ? err.response?.status : undefined;
       consecutiveErrors += 1;
@@ -234,7 +321,7 @@ function failureMessage(error: string | undefined): string {
 // API's `detail` when there is one, otherwise `fallback`.
 function rethrow(fallback: string) {
   return (err: unknown): never => {
-    if (axios.isCancel(err)) throw err;
+    if (axios.isCancel(err) || err instanceof StackExpiredError) throw err;
     if (axios.isAxiosError(err)) {
       const detail = (err.response?.data as { detail?: unknown } | undefined)
         ?.detail;

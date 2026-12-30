@@ -1,20 +1,35 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DEFAULT_STACK_SETTINGS } from "@/utils/constants";
-import type { StackerPhase, StackProgress, StackResult } from "./types/stacker";
+import type {
+  StackerPhase,
+  StackProgress,
+  StackResult,
+  StackSource,
+} from "./types/stacker";
 import ProcessingPhase from "./features/processing-phase/processing-phase";
 import ResultPhase from "./features/result-phase/result-phase";
-import { stackVideo } from "./services/stackVideo";
+import {
+  addRecentStack,
+  removeRecentStack,
+  setJobIdInUrl,
+} from "./services/recentStacks";
+import {
+  resumeStack,
+  StackExpiredError,
+  stackVideo,
+  type JobInfo,
+} from "./services/stackVideo";
 import { removeBackgroundGlow } from "./services/removeBackgroundGlow";
 
 type StackerProps = {
-  selectedVideo: File;
+  source: StackSource;
   onClear: () => void;
   onProceedToEnhance: (file: File) => void;
 };
 
 export default function Stacker({
-  selectedVideo,
+  source,
   onClear,
   onProceedToEnhance,
 }: StackerProps) {
@@ -22,10 +37,12 @@ export default function Stacker({
   const [result, setResult] = useState<StackResult | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [progress, setProgress] = useState<StackProgress>({
-    stage: "uploading",
-    uploadedFraction: 0,
-  });
+  const [progress, setProgress] = useState<StackProgress>(
+    source.kind === "video"
+      ? { stage: "uploading", uploadedFraction: 0 }
+      : { stage: "loading" },
+  );
+  const [job, setJob] = useState<JobInfo | null>(null);
   const [isRemovingGlow, setIsRemovingGlow] = useState(false);
   const [glowError, setGlowError] = useState<string | null>(null);
   const [glowRemovedBlob, setGlowRemovedBlob] = useState<Blob | null>(null);
@@ -37,22 +54,34 @@ export default function Stacker({
 
     async function run() {
       try {
-        const stackResult = await stackVideo(
-          selectedVideo,
-          DEFAULT_STACK_SETTINGS,
-          {
-            signal: controller.signal,
-            onProgress: (p) => {
-              if (!ignore) setProgress(p);
-            },
+        const options = {
+          signal: controller.signal,
+          onProgress: (p: StackProgress) => {
+            if (!ignore) setProgress(p);
           },
-        );
+          onJob: (info: JobInfo) => {
+            if (ignore) return;
+            setJob(info);
+            if (source.kind === "video") {
+              // Saved before the upload, so a reload can find the job.
+              addRecentStack(info);
+              setJobIdInUrl(info.jobId);
+            }
+          },
+        };
+        const stackResult =
+          source.kind === "video"
+            ? await stackVideo(source.file, DEFAULT_STACK_SETTINGS, options)
+            : await resumeStack(source.jobId, options);
         if (ignore) return;
         setResult(stackResult);
         setImageUrl(URL.createObjectURL(stackResult.imageBlob));
         setPhase("result");
       } catch (err) {
         if (ignore || controller.signal.aborted) return;
+        if (err instanceof StackExpiredError && source.kind === "job") {
+          removeRecentStack(source.jobId);
+        }
         setError(err instanceof Error ? err.message : "Stacking failed");
       }
     }
@@ -63,7 +92,11 @@ export default function Stacker({
       ignore = true;
       controller.abort();
     };
-  }, [selectedVideo]);
+  }, [source]);
+
+  const fileName =
+    source.kind === "video" ? source.file.name : (job?.fileName ?? "");
+  const outputName = `${fileName.replace(/\.[^.]+$/, "")}_stacked.png`;
 
   const displayedBlob = glowRemovedBlob ?? result?.imageBlob ?? null;
   const displayedImageUrl = glowRemovedUrl ?? imageUrl;
@@ -73,9 +106,16 @@ export default function Stacker({
     const url = URL.createObjectURL(displayedBlob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${selectedVideo.name.replace(/\.[^.]+$/, "")}_stacked.png`;
+    a.download = outputName;
     a.click();
     URL.revokeObjectURL(url);
+  }
+
+  function handleLeaveProcessing() {
+    // Cancelling an upload abandons the job. After that it finishes on the
+    // server, so it stays in the recent list.
+    if (progress.stage === "uploading" && job) removeRecentStack(job.jobId);
+    onClear();
   }
 
   function handleBack() {
@@ -86,11 +126,7 @@ export default function Stacker({
 
   function handleEnhance() {
     if (!displayedBlob) return;
-    const file = new File(
-      [displayedBlob],
-      `${selectedVideo.name.replace(/\.[^.]+$/, "")}_stacked.png`,
-      { type: "image/png" },
-    );
+    const file = new File([displayedBlob], outputName, { type: "image/png" });
     if (imageUrl) URL.revokeObjectURL(imageUrl);
     if (glowRemovedUrl) URL.revokeObjectURL(glowRemovedUrl);
     onProceedToEnhance(file);
@@ -134,7 +170,7 @@ export default function Stacker({
   if (phase === "result" && result && displayedImageUrl) {
     return (
       <ResultPhase
-        fileName={selectedVideo.name}
+        fileName={fileName}
         result={result}
         imageUrl={displayedImageUrl}
         mode={DEFAULT_STACK_SETTINGS.mode}
@@ -152,8 +188,9 @@ export default function Stacker({
 
   return (
     <ProcessingPhase
-      fileName={selectedVideo.name}
-      onCancel={onClear}
+      fileName={fileName}
+      startedAt={job?.createdAt ?? null}
+      onLeave={handleLeaveProcessing}
       progress={progress}
     />
   );
